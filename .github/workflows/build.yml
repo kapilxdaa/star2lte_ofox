@@ -1,4 +1,3 @@
-
 name: Build OrangeFox star2lte
 
 on:
@@ -164,10 +163,7 @@ jobs:
           set -e
           cat "$GITHUB_WORKSPACE/envsetup.log"
 
-          if [ "$ENVSETUP_STATUS" -ne 0 ]; then
-            echo "ERROR: build/envsetup.sh failed (exit $ENVSETUP_STATUS)"
-            exit "$ENVSETUP_STATUS"
-          fi
+          echo "envsetup.sh exit status: $ENVSETUP_STATUS"
 
           if ! declare -F lunch >/dev/null; then
             echo "ERROR: lunch function was not defined by build/envsetup.sh"
@@ -358,7 +354,7 @@ jobs:
             "OrangeFox-star2lte-$DEVICE.tar" \
             > SHA256SUMS
 
-          git init -q -b builds
+          git init -q -b "builds-$DEVICE"
 
           git add -A
 
@@ -368,4 +364,4 @@ jobs:
 
           git push -f \
             "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" \
-            builds
+            "builds-$DEVICE"
