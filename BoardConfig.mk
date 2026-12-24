@@ -80,7 +80,7 @@ BOARD_RECOVERY_IMAGE_PREPARE += \
 
 # NOTE: the DS-ACK kernel only unpacks gzip ramdisks -> never enable
 # OF_USE_LZMA_COMPRESSION / LZMA_RAMDISK_TARGETS here.
-OF_MAINTAINER := pitelasss
+OF_MAINTAINER := kapilxda
 OF_SCREEN_H := 2960
 OF_STATUS_INDENT_LEFT := 48
 OF_STATUS_INDENT_RIGHT := 48
