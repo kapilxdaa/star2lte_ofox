@@ -14,7 +14,7 @@ T=/tmp/ofox_installer
 ui_print " "
 ui_print "=============================================="
 ui_print " OrangeFox R12 (zip64) - $NAME ($MODEL_F / $MODEL_N)"
-ui_print " build @BUILD@"
+ui_print " build @BUILD@ by kapilxda"
 ui_print "=============================================="
 ui_print " "
 
