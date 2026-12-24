@@ -156,9 +156,34 @@ jobs:
             exit 1
           fi
 
-          source build/envsetup.sh
+          # Capture envsetup and lunch output separately so a setup failure
+          # cannot disappear behind GitHub Actions' set -e handling.
+          set +e
+          source build/envsetup.sh > "$GITHUB_WORKSPACE/envsetup.log" 2>&1
+          ENVSETUP_STATUS=$?
+          set -e
+          cat "$GITHUB_WORKSPACE/envsetup.log"
 
-          lunch twrp_star2lte-eng
+          if [ "$ENVSETUP_STATUS" -ne 0 ]; then
+            echo "ERROR: build/envsetup.sh failed (exit $ENVSETUP_STATUS)"
+            exit "$ENVSETUP_STATUS"
+          fi
+
+          if ! declare -F lunch >/dev/null; then
+            echo "ERROR: lunch function was not defined by build/envsetup.sh"
+            exit 1
+          fi
+
+          set +e
+          lunch twrp_star2lte-eng > "$GITHUB_WORKSPACE/lunch.log" 2>&1
+          LUNCH_STATUS=$?
+          set -e
+          cat "$GITHUB_WORKSPACE/lunch.log"
+
+          if [ "$LUNCH_STATUS" -ne 0 ]; then
+            echo "ERROR: lunch twrp_star2lte-eng failed (exit $LUNCH_STATUS)"
+            exit "$LUNCH_STATUS"
+          fi
 
           mkdir -p out/target/product/star2lte/root
 
@@ -294,9 +319,11 @@ jobs:
         run: |
           mkdir -p out
 
-          if [ -f build.log ]; then
-            cp build.log out/
-          fi
+          for log in build.log envsetup.log lunch.log; do
+            if [ -f "$GITHUB_WORKSPACE/$log" ]; then
+              cp "$GITHUB_WORKSPACE/$log" out/
+            fi
+          done
 
       # ----------------------------------------
       # Upload artifacts
