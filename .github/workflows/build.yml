@@ -1,101 +1,344 @@
+
 name: Build OrangeFox star2lte
+
 on:
   workflow_dispatch:
+    inputs:
+      device:
+        description: 'Select Samsung Galaxy S9+ variant'
+        required: true
+        default: 'G965F'
+        type: choice
+        options:
+          - G965F
+          - G965N
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 350
+
     steps:
+      # ----------------------------------------
+      # Free disk space
+      # ----------------------------------------
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force || true
           df -h /
+
+      # ----------------------------------------
+      # Install dependencies
+      # ----------------------------------------
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gnupg flex bison build-essential zip unzip curl zlib1g-dev libc6-dev-i386 libncurses5 lib32ncurses-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc fontconfig python-is-python3 bc ccache rsync xz-utils lzop
+          sudo apt-get install -y \
+            gnupg flex bison build-essential zip unzip curl \
+            zlib1g-dev libc6-dev-i386 libncurses5 \
+            lib32ncurses-dev x11proto-core-dev libx11-dev \
+            lib32z1-dev libgl1-mesa-dev libxml2-utils \
+            xsltproc fontconfig python-is-python3 bc \
+            ccache rsync xz-utils lzop
+
           mkdir -p ~/bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo \
+            -o ~/bin/repo
+
           chmod +x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
           git config --global user.name "github-actions"
           git config --global user.email "actions@github.com"
+
+      # ----------------------------------------
+      # Sync OrangeFox 12.1
+      # ----------------------------------------
       - name: Sync OrangeFox 12.1
         run: |
           git clone https://gitlab.com/OrangeFox/sync.git ~/sync
           cd ~/sync
+
           ./orangefox_sync.sh --branch 12.1 --path ~/fox
+
+      # ----------------------------------------
+      # Checkout device tree
+      # ----------------------------------------
       - name: Checkout device tree
         uses: actions/checkout@v4
         with:
           path: device-tree
-      - name: Build
+
+      # ----------------------------------------
+      # Configure device and maintainer
+      # ----------------------------------------
+      - name: Configure device and branding
         run: |
+          set -e
+
+          DEVICE="${{ inputs.device }}"
+
+          case "$DEVICE" in
+            G965F)
+              VARIANT="F"
+              ;;
+            G965N)
+              VARIANT="N"
+              ;;
+            *)
+              echo "ERROR: Unsupported device: $DEVICE"
+              exit 1
+              ;;
+          esac
+
+          echo "Selected device: $DEVICE"
+          echo "Kernel variant: $VARIANT"
+
           mkdir -p ~/fox/device/samsung
+
           cp -r device-tree ~/fox/device/samsung/star2lte
+
+          cd ~/fox/device/samsung/star2lte
+
+          # Set OrangeFox About screen maintainer
+          if grep -qE '^[[:space:]]*OF_MAINTAINER[[:space:]]*:=' BoardConfig.mk; then
+            sed -i -E \
+              's/^[[:space:]]*OF_MAINTAINER[[:space:]]*:=.*/OF_MAINTAINER := kapilxda/' \
+              BoardConfig.mk
+          else
+            echo '' >> BoardConfig.mk
+            echo 'OF_MAINTAINER := kapilxda' >> BoardConfig.mk
+          fi
+
+          grep -n 'OF_MAINTAINER' BoardConfig.mk
+
+          # Verify selected kernel and DTB
+          test -f "prebuilt/$VARIANT/Image"
+          test -f "prebuilt/$VARIANT/dtb.img"
+
+          echo "Device configuration verified."
+
+      # ----------------------------------------
+      # Build OrangeFox
+      # ----------------------------------------
+      - name: Build OrangeFox
+        run: |
+          set -e
+
           cd ~/fox
+
           export FOX_BUILD_DEVICE=star2lte
+          export OF_MAINTAINER=kapilxda
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
-          # OrangeFox default theme: Black (dark) instead of Cream (light)
+
+          # Black theme
           FOX_THEME=Black
           n=0
-          for f in $(find bootable/recovery -path '*/themes/style.xml'); do
-            cp "$(dirname "$f")/styles/$FOX_THEME.xml" "$f" && n=$((n+1)) && echo "default theme -> $FOX_THEME: $f"
-          done
-          [ $n -gt 0 ] || { echo "ERRO: style.xml do OrangeFox nao encontrado"; exit 1; }
-          set +e
+
+          while IFS= read -r -d '' f; do
+            STYLE="$(dirname "$f")/styles/$FOX_THEME.xml"
+
+            if [ -f "$STYLE" ]; then
+              cp "$STYLE" "$f"
+              n=$((n+1))
+              echo "Theme applied: $f"
+            fi
+          done < <(find bootable/recovery -path '*/themes/style.xml' -print0)
+
+          if [ "$n" -eq 0 ]; then
+            echo "ERROR: OrangeFox Black theme resource not found"
+            exit 1
+          fi
+
           source build/envsetup.sh
-          lunch twrp_star2lte-eng || exit 1
+
+          lunch twrp_star2lte-eng
+
           mkdir -p out/target/product/star2lte/root
-          mka adbd recoveryimage 2>&1 | tee $GITHUB_WORKSPACE/build.log
-          [ ${PIPESTATUS[0]} -eq 0 ] || exit 1
-          test -f out/target/product/star2lte/recovery/root/system/bin/recovery || { echo "ERRO: binario recovery em falta no ramdisk"; exit 1; }
-      - name: Repack for Samsung (F and N) and make Odin tars
+
+          set +e
+          mka adbd recoveryimage 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "ERROR: OrangeFox compilation failed"
+            exit "$BUILD_STATUS"
+          fi
+
+          test -f out/target/product/star2lte/recovery/root/system/bin/recovery || {
+            echo "ERROR: Recovery binary missing from ramdisk"
+            exit 1
+          }
+
+          echo "OrangeFox build completed successfully."
+
+      # ----------------------------------------
+      # Repack selected Samsung variant
+      # ----------------------------------------
+      - name: Repack selected device
         run: |
+          set -e
+
+          DEVICE="${{ inputs.device }}"
+
+          case "$DEVICE" in
+            G965F)
+              VARIANT="F"
+              ;;
+            G965N)
+              VARIANT="N"
+              ;;
+            *)
+              echo "ERROR: Invalid device"
+              exit 1
+              ;;
+          esac
+
           cd ~/fox
-          IMG=$(ls out/target/product/star2lte/OrangeFox*.img 2>/dev/null | head -1)
-          [ -n "$IMG" ] || IMG=out/target/product/star2lte/recovery.img
-          echo "input: $IMG"
-          D=device/samsung/star2lte
-          mkdir -p $GITHUB_WORKSPACE/out && cd $GITHUB_WORKSPACE/out
-          for V in F N; do
-            python3 ~/fox/$D/ofox_repack.py ~/fox/$IMG ~/fox/$D/prebuilt/$V/Image ~/fox/$D/prebuilt/$V/dtb.img recovery-$V.img ""
-            cp recovery-$V.img recovery.img
-            tar -H ustar -cf OrangeFox-star2lte-$V.tar recovery.img
-            rm recovery.img
-          done
-          ls -l
-      - name: Make flashable OrangeFox zip (F and N in one zip)
+
+          IMG=$(find out/target/product/star2lte \
+            -maxdepth 1 -type f \
+            -name 'OrangeFox*.img' -print -quit)
+
+          if [ -z "$IMG" ]; then
+            IMG="out/target/product/star2lte/recovery.img"
+          fi
+
+          test -f "$IMG"
+
+          echo "Input image: $IMG"
+          echo "Selected device: $DEVICE"
+
+          D="device/samsung/star2lte"
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+
+          python3 "$D/ofox_repack.py" \
+            "$IMG" \
+            "$D/prebuilt/$VARIANT/Image" \
+            "$D/prebuilt/$VARIANT/dtb.img" \
+            "$GITHUB_WORKSPACE/out/recovery-$VARIANT.img" ""
+
+          # Verify final recovery image
+          test -s "$GITHUB_WORKSPACE/out/recovery-$VARIANT.img"
+
+          # Samsung Odin TAR
+          mkdir -p "$GITHUB_WORKSPACE/tmp-tar"
+          cp "$GITHUB_WORKSPACE/out/recovery-$VARIANT.img" \
+            "$GITHUB_WORKSPACE/tmp-tar/recovery.img"
+
+          tar -H ustar \
+            -cf "$GITHUB_WORKSPACE/out/OrangeFox-star2lte-$DEVICE.tar" \
+            -C "$GITHUB_WORKSPACE/tmp-tar" recovery.img
+
+          rm -rf "$GITHUB_WORKSPACE/tmp-tar"
+
+          ls -lh "$GITHUB_WORKSPACE/out"
+
+      # ----------------------------------------
+      # Make selected device flashable ZIP
+      # ----------------------------------------
+      - name: Make flashable OrangeFox ZIP
         run: |
-          cd $GITHUB_WORKSPACE/out
-          rm -rf z && mkdir -p z/META-INF/com/google/android
-          sed "s/@BUILD@/#${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7}) $(date -u +%Y-%m-%d)/" $GITHUB_WORKSPACE/device-tree/installer/update-binary > z/META-INF/com/google/android/update-binary
-          echo "# OrangeFox installer: see update-binary" > z/META-INF/com/google/android/updater-script
-          cp recovery-F.img recovery-N.img z/
-          (cd z && sha256sum recovery-F.img > recovery-F.img.sha256 && sha256sum recovery-N.img > recovery-N.img.sha256 && zip -qr -X ../OrangeFox-star2lte.zip .)
+          set -e
+
+          DEVICE="${{ inputs.device }}"
+
+          case "$DEVICE" in
+            G965F) VARIANT="F" ;;
+            G965N) VARIANT="N" ;;
+            *) exit 1 ;;
+          esac
+
+          cd "$GITHUB_WORKSPACE/out"
+
+          mkdir -p z/META-INF/com/google/android
+
+          sed "s/@BUILD@/#${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7}) $(date -u +%Y-%m-%d)/" \
+            "$GITHUB_WORKSPACE/device-tree/installer/update-binary" \
+            > z/META-INF/com/google/android/update-binary
+
+          chmod 755 z/META-INF/com/google/android/update-binary
+
+          echo "# OrangeFox installer for $DEVICE" \
+            > z/META-INF/com/google/android/updater-script
+
+          # Installer selects recovery-F.img or recovery-N.img
+          cp "recovery-$VARIANT.img" z/
+          
+          (
+            cd z
+            sha256sum "recovery-$VARIANT.img" \
+              > "recovery-$VARIANT.img.sha256"
+
+            zip -qr -X \
+              "../OrangeFox-star2lte-$DEVICE.zip" .
+          )
+
           rm -rf z
-          unzip -l OrangeFox-star2lte.zip
-      - name: Collect log
+
+          unzip -l "OrangeFox-star2lte-$DEVICE.zip"
+
+      # ----------------------------------------
+      # Collect build logs
+      # ----------------------------------------
+      - name: Collect logs
         if: always()
         run: |
           mkdir -p out
-          cp build.log out/ || true
-      - name: Upload
+
+          if [ -f build.log ]; then
+            cp build.log out/
+          fi
+
+      # ----------------------------------------
+      # Upload artifacts
+      # ----------------------------------------
+      - name: Upload OrangeFox artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: orangefox-star2lte
+          name: OrangeFox-star2lte-${{ inputs.device }}
           path: out/
-      - name: Publish images to the builds branch
+          if-no-files-found: warn
+          retention-days: 14
+
+      # ----------------------------------------
+      # Publish to builds branch
+      # ----------------------------------------
+      - name: Publish images to builds branch
         if: success()
         run: |
-          mkdir -p $GITHUB_WORKSPACE/pub && cd $GITHUB_WORKSPACE/pub
-          cp $GITHUB_WORKSPACE/out/OrangeFox-star2lte.zip $GITHUB_WORKSPACE/out/OrangeFox-star2lte-F.tar $GITHUB_WORKSPACE/out/OrangeFox-star2lte-N.tar .
-          sha256sum OrangeFox-star2lte.zip OrangeFox-star2lte-F.tar OrangeFox-star2lte-N.tar > SHA256SUMS
+          set -e
+
+          DEVICE="${{ inputs.device }}"
+
+          mkdir -p "$GITHUB_WORKSPACE/pub"
+          cd "$GITHUB_WORKSPACE/pub"
+
+          cp "$GITHUB_WORKSPACE/out/OrangeFox-star2lte-$DEVICE.zip" .
+          cp "$GITHUB_WORKSPACE/out/OrangeFox-star2lte-$DEVICE.tar" .
+
+          sha256sum \
+            "OrangeFox-star2lte-$DEVICE.zip" \
+            "OrangeFox-star2lte-$DEVICE.tar" \
+            > SHA256SUMS
+
           git init -q -b builds
+
           git add -A
-          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" builds
-permissions:
-  contents: write
+
+          git -c user.name=github-actions \
+              -c user.email=actions@github.com \
+              commit -qm "OrangeFox $DEVICE build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+
+          git push -f \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" \
+            builds
