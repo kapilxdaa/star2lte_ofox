@@ -1,0 +1,10 @@
+name: Find fox strings
+on: workflow_dispatch
+jobs:
+  find:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: |
+          git clone --depth 1 -b fox_12.1 https://gitlab.com/OrangeFox/bootable/Recovery.git rec
+          git clone --depth 1 -b fox_12.1 https://gitlab.com/OrangeFox/vendor/recovery.git vendor
+          grep -rnI -B8 -A8 --exclude-dir=.git -E '\[Build type\]|Build type' rec vendor || true
