@@ -1,4 +1,4 @@
-name: Build OrangeFox star2lte-new2-25.12
+name: OrangeFox star2lte
 
 on:
   workflow_dispatch:
