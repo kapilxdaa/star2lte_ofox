@@ -1,11 +1,11 @@
-name: Find fox strings
+name: Find About XML
 on: workflow_dispatch
+
 jobs:
   find:
     runs-on: ubuntu-22.04
     steps:
       - run: |
           git clone --depth 1 -b fox_12.1 https://gitlab.com/OrangeFox/bootable/Recovery.git rec
-          git clone --depth 1 -b fox_12.1 https://gitlab.com/OrangeFox/vendor/recovery.git vendor
-
-          grep -rnI -B12 -A12 --exclude-dir=.git --exclude-dir=languages -E '\{@abt_device\}|\{@build_type\}|abt_device|build_type' rec/gui/theme vendor || true
+          cd rec
+          grep -rnE -B12 -A8 'fox_compatibility_fox_device|abt_device' gui/theme --include=*.xml
